@@ -1,10 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { MapPin } from 'lucide-react';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
+import { Layers, MapPin, Navigation } from 'lucide-react';
 import { FAULT_TYPE_LABELS, STATUS_COLORS, STATUS_LABELS } from '../utils/format';
+import {
+  DEFAULT_CENTER,
+  createBaseLayers,
+  createTeardropIcon,
+  escapeHtml,
+  googleMapsDirectionsUrl,
+  googleMapsPinUrl,
+} from './mapTiles';
 
 const GOOGLE_MAPS_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
-const DEFAULT_CENTER = { lat: 9.9312, lng: 76.2673 }; // Kochi, Kerala
-
 let mapsLoaderPromise = null;
 
 function loadGoogleMapsScript(apiKey) {
@@ -27,11 +35,27 @@ function loadGoogleMapsScript(apiKey) {
   return mapsLoaderPromise;
 }
 
-export default function ComplaintMap({ complaints = [], selectedId, onSelect }) {
-  const mapRef = useRef(null);
-  const mapInstanceRef = useRef(null);
-  const markersRef = useRef([]);
+export default function ComplaintMap({
+  complaints = [],
+  selectedId,
+  onSelect,
+  height = 440,
+  showLegend = true,
+  compact = false,
+}) {
+  const containerRef = useRef(null);
+  const leafletMapRef = useRef(null);
+  const baseLayersRef = useRef(null);
+  const markersLayerRef = useRef(null);
+  const markerByIdRef = useRef(new Map());
+  const googleMapRef = useRef(null);
+  const googleMarkersRef = useRef([]);
+  const didInitialFitRef = useRef(false);
+
+  const [layerMode, setLayerMode] = useState('street'); // 'street' | 'satellite'
   const [mapsError, setMapsError] = useState('');
+
+  const useGoogleMaps = Boolean(GOOGLE_MAPS_KEY && !mapsError);
 
   const mappable = useMemo(
     () =>
@@ -51,54 +75,159 @@ export default function ComplaintMap({ complaints = [], selectedId, onSelect }) 
     [complaints]
   );
 
-  // Google Maps live integration when VITE_GOOGLE_MAPS_API_KEY is present
+  // Initialize Leaflet real Street / Satellite map (zero API key needed)
   useEffect(() => {
-    if (!GOOGLE_MAPS_KEY || !mapRef.current) return undefined;
+    if (useGoogleMaps || !containerRef.current) return undefined;
+
+    const map = L.map(containerRef.current, {
+      center: DEFAULT_CENTER,
+      zoom: 12,
+      zoomControl: false,
+      scrollWheelZoom: true,
+    });
+
+    L.control.zoom({ position: 'bottomright' }).addTo(map);
+    L.control.scale({ imperial: false, position: 'bottomright' }).addTo(map);
+
+    const layers = createBaseLayers();
+    layers.street.addTo(map);
+
+    const markersLayer = L.layerGroup().addTo(map);
+
+    leafletMapRef.current = map;
+    baseLayersRef.current = layers;
+    markersLayerRef.current = markersLayer;
+    didInitialFitRef.current = false;
+
+    // Ensure tiles render cleanly inside flex/grid transitions
+    const resizeTimer = window.setTimeout(() => map.invalidateSize(), 120);
+
+    return () => {
+      window.clearTimeout(resizeTimer);
+      map.remove();
+      leafletMapRef.current = null;
+      baseLayersRef.current = null;
+      markersLayerRef.current = null;
+      markerByIdRef.current.clear();
+    };
+  }, [useGoogleMaps]);
+
+  // Switch between Street and Hybrid Satellite layers
+  useEffect(() => {
+    if (useGoogleMaps || !leafletMapRef.current || !baseLayersRef.current) return;
+    const map = leafletMapRef.current;
+    const { street, satellite } = baseLayersRef.current;
+
+    if (layerMode === 'satellite') {
+      if (map.hasLayer(street)) map.removeLayer(street);
+      if (!map.hasLayer(satellite)) satellite.addTo(map);
+    } else {
+      if (map.hasLayer(satellite)) map.removeLayer(satellite);
+      if (!map.hasLayer(street)) street.addTo(map);
+    }
+  }, [layerMode, useGoogleMaps]);
+
+  // Update Leaflet markers when complaints or selectedId change
+  useEffect(() => {
+    if (useGoogleMaps || !leafletMapRef.current || !markersLayerRef.current) return;
+    const map = leafletMapRef.current;
+    const layer = markersLayerRef.current;
+    layer.clearLayers();
+    markerByIdRef.current.clear();
+
+    const bounds = [];
+
+    mappable.forEach((item) => {
+      const color = STATUS_COLORS[item.status] || '#0b4f8c';
+      const isSelected = item.id === selectedId;
+      const latLng = [item.numLat, item.numLng];
+      bounds.push(latLng);
+
+      const marker = L.marker(latLng, {
+        icon: createTeardropIcon({
+          color,
+          selected: isSelected,
+          label: compact ? '' : item.area,
+        }),
+        zIndexOffset: isSelected ? 1000 : 0,
+        title: `${item.code} — ${item.area}`,
+      });
+
+      const popupHtml = `
+        <div class="kseb-popup">
+          <div class="kseb-popup-top">
+            <span class="kseb-popup-code">${escapeHtml(item.code)}</span>
+            <span class="kseb-popup-status" style="color:${color};">${escapeHtml(STATUS_LABELS[item.status] || item.status)}</span>
+          </div>
+          <div class="kseb-popup-title">${escapeHtml(FAULT_TYPE_LABELS[item.fault_type] || item.fault_type)}</div>
+          <div class="kseb-popup-meta">${escapeHtml(item.area)}</div>
+          <div class="kseb-popup-coords">${item.numLat.toFixed(6)}, ${item.numLng.toFixed(6)}</div>
+          ${item.technician_name ? `<div class="kseb-popup-meta">Tech: <strong>${escapeHtml(item.technician_name)}</strong></div>` : ''}
+          <div class="kseb-popup-links">
+            <a href="${googleMapsPinUrl(item.numLat, item.numLng)}" target="_blank" rel="noreferrer">Open in Google Maps ↗</a>
+            <a href="${googleMapsDirectionsUrl(item.numLat, item.numLng)}" target="_blank" rel="noreferrer">Directions ↗</a>
+          </div>
+        </div>
+      `;
+      marker.bindPopup(popupHtml, { maxWidth: 260, closeButton: true });
+      marker.on('click', () => onSelect?.(item.id));
+      marker.addTo(layer);
+      markerByIdRef.current.set(item.id, marker);
+    });
+
+    if (bounds.length > 0 && !didInitialFitRef.current) {
+      didInitialFitRef.current = true;
+      if (bounds.length === 1) {
+        map.setView(bounds[0], compact ? 16 : 14);
+      } else {
+        map.fitBounds(bounds, { padding: [46, 46], maxZoom: 15 });
+      }
+    } else if (selectedId && markerByIdRef.current.has(selectedId)) {
+      const target = markerByIdRef.current.get(selectedId);
+      const pos = target.getLatLng();
+      map.panTo(pos, { animate: true, duration: 0.45 });
+    }
+  }, [mappable, selectedId, onSelect, useGoogleMaps, compact]);
+
+  // Optional live Google Maps JS API path when VITE_GOOGLE_MAPS_API_KEY is configured
+  useEffect(() => {
+    if (!useGoogleMaps || !containerRef.current) return undefined;
     let cancelled = false;
 
     loadGoogleMapsScript(GOOGLE_MAPS_KEY)
       .then((maps) => {
-        if (cancelled || !mapRef.current) return;
+        if (cancelled || !containerRef.current) return;
 
-        if (!mapInstanceRef.current) {
-          mapInstanceRef.current = new maps.Map(mapRef.current, {
-            center: DEFAULT_CENTER,
-            zoom: 11,
+        if (!googleMapRef.current) {
+          googleMapRef.current = new maps.Map(containerRef.current, {
+            center: { lat: DEFAULT_CENTER[0], lng: DEFAULT_CENTER[1] },
+            zoom: compact ? 16 : 12,
+            mapTypeId: layerMode === 'satellite' ? 'hybrid' : 'roadmap',
             mapTypeControl: false,
-            streetViewControl: false,
+            streetViewControl: true,
             fullscreenControl: true,
           });
+        } else {
+          googleMapRef.current.setMapTypeId(layerMode === 'satellite' ? 'hybrid' : 'roadmap');
         }
 
-        // Clear existing markers
-        markersRef.current.forEach((m) => m.setMap(null));
-        markersRef.current = [];
+        googleMarkersRef.current.forEach((m) => m.setMap(null));
+        googleMarkersRef.current = [];
 
-        const map = mapInstanceRef.current;
+        const map = googleMapRef.current;
         const bounds = new maps.LatLngBounds();
 
         mappable.forEach((item) => {
           const position = { lat: item.numLat, lng: item.numLng };
-          const color = STATUS_COLORS[item.status] || '#3b82f6';
           const isSelected = item.id === selectedId;
-
           const marker = new maps.Marker({
             position,
             map,
             title: `${item.code} — ${item.area}`,
             zIndex: isSelected ? 100 : 1,
-            icon: {
-              path: maps.SymbolPath.CIRCLE,
-              fillColor: color,
-              fillOpacity: 0.95,
-              strokeColor: isSelected ? '#0f2d4a' : '#ffffff',
-              strokeWeight: isSelected ? 3.5 : 2,
-              scale: isSelected ? 11 : 8,
-            },
           });
-
           marker.addListener('click', () => onSelect?.(item.id));
-          markersRef.current.push(marker);
+          googleMarkersRef.current.push(marker);
           bounds.extend(position);
         });
 
@@ -106,7 +235,7 @@ export default function ComplaintMap({ complaints = [], selectedId, onSelect }) 
           map.fitBounds(bounds, 55);
         } else if (mappable.length === 1) {
           map.setCenter({ lat: mappable[0].numLat, lng: mappable[0].numLng });
-          map.setZoom(13);
+          map.setZoom(compact ? 16 : 14);
         }
       })
       .catch((err) => {
@@ -116,149 +245,66 @@ export default function ComplaintMap({ complaints = [], selectedId, onSelect }) 
     return () => {
       cancelled = true;
     };
-  }, [mappable, selectedId, onSelect]);
+  }, [mappable, selectedId, onSelect, useGoogleMaps, layerMode, compact]);
 
-  // Fallback schematic pin layout (normalized lat/lng -> SVG canvas)
-  const fallbackPins = useMemo(() => {
-    if (mappable.length === 0) return [];
-    const lats = mappable.map((c) => c.numLat);
-    const lngs = mappable.map((c) => c.numLng);
-    const minLat = Math.min(...lats);
-    const maxLat = Math.max(...lats);
-    const minLng = Math.min(...lngs);
-    const maxLng = Math.max(...lngs);
-
-    const latSpan = Math.max(maxLat - minLat, 0.02);
-    const lngSpan = Math.max(maxLng - minLng, 0.02);
-
-    return mappable.map((c) => {
-      const x = 14 + ((c.numLng - minLng) / lngSpan) * 72;
-      const y = 78 - ((c.numLat - minLat) / latSpan) * 56;
-      return { ...c, x, y };
-    });
-  }, [mappable]);
-
-  const useGoogleMaps = Boolean(GOOGLE_MAPS_KEY && !mapsError);
+  const selectedItem = mappable.find((c) => c.id === selectedId) || (mappable.length === 1 ? mappable[0] : null);
 
   return (
-    <div className="map-container" aria-label="Complaint locations map">
-      {useGoogleMaps ? (
-        <div ref={mapRef} style={{ width: '100%', height: '100%' }} />
-      ) : (
-        <svg
-          className="map-fallback-svg"
-          viewBox="0 0 100 100"
-          preserveAspectRatio="xMidYMid slice"
-          role="img"
-          aria-label="Interactive fallback pin map of complaints"
-        >
-          <defs>
-            <pattern id="grid" width="10" height="10" patternUnits="userSpaceOnUse">
-              <path d="M 10 0 L 0 0 0 10" fill="none" stroke="#d5e1ed" strokeWidth="0.35" />
-            </pattern>
-            <linearGradient id="water" x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0%" stopColor="#d7e7f5" />
-              <stop offset="100%" stopColor="#e8f1f8" />
-            </linearGradient>
-          </defs>
-          <rect width="100" height="100" fill="url(#water)" />
-          <path
-            d="M 10 0 Q 25 22 18 45 T 28 100 L 100 100 L 100 0 Z"
-            fill="#f4f8fb"
-            stroke="#c6d8e8"
-            strokeWidth="0.6"
-          />
-          <rect width="100" height="100" fill="url(#grid)" />
-
-          {/* Stylised feeder lines */}
-          <path
-            d="M 22 18 L 48 40 L 76 32 M 48 40 L 56 72 L 80 65"
-            fill="none"
-            stroke="#cbd9e7"
-            strokeWidth="0.8"
-            strokeDasharray="2 1.5"
-          />
-
-          {fallbackPins.length === 0 ? (
-            <text x="50" y="50" textAnchor="middle" fill="#64748b" fontSize="3.4">
-              No complaints with GPS coordinates to plot
-            </text>
-          ) : (
-            fallbackPins.map((pin) => {
-              const color = STATUS_COLORS[pin.status] || '#3b82f6';
-              const isSelected = pin.id === selectedId;
-              return (
-                <g
-                  key={pin.id}
-                  transform={`translate(${pin.x}, ${pin.y})`}
-                  style={{ cursor: 'pointer' }}
-                  onClick={() => onSelect?.(pin.id)}
-                  role="button"
-                  tabIndex={0}
-                  aria-label={`${pin.code} at ${pin.area} (${STATUS_LABELS[pin.status]})`}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') onSelect?.(pin.id);
-                  }}
-                >
-                  {isSelected && (
-                    <circle r="4.6" fill={color} fillOpacity="0.22" stroke={color} strokeWidth="0.5" />
-                  )}
-                  <circle
-                    r={isSelected ? 2.6 : 2.1}
-                    fill={color}
-                    stroke="#ffffff"
-                    strokeWidth="0.7"
-                  />
-                  <rect
-                    x="-11.5"
-                    y={isSelected ? -7.8 : -6.8}
-                    width="23"
-                    height="3.9"
-                    rx="1"
-                    fill={isSelected ? '#0f2d4a' : 'rgba(255,255,255,0.92)'}
-                    stroke={isSelected ? '#0f2d4a' : '#cfdbe7'}
-                    strokeWidth="0.25"
-                  />
-                  <text
-                    x="0"
-                    y={isSelected ? -5.15 : -4.15}
-                    textAnchor="middle"
-                    fontSize="1.9"
-                    fontWeight="700"
-                    fill={isSelected ? '#ffffff' : '#0f2d4a'}
-                  >
-                    {pin.code.replace('KSEB-', '')} · {pin.area.slice(0, 9)}
-                  </text>
-                  <title>
-                    {`${pin.code} | ${pin.area} | ${FAULT_TYPE_LABELS[pin.fault_type] || pin.fault_type} | ${STATUS_LABELS[pin.status]}`}
-                  </title>
-                </g>
-              );
-            })
-          )}
-        </svg>
-      )}
+    <div
+      className="map-container"
+      style={{ height: `${height}px` }}
+      aria-label="Interactive complaint locations map"
+    >
+      <div ref={containerRef} style={{ width: '100%', height: '100%', zIndex: 1 }} />
 
       <div className="map-banner">
-        <span className="map-chip" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
+        <span className="map-chip" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.32rem' }}>
           <MapPin size={13} />
-          {mappable.length} pinned location{mappable.length === 1 ? '' : 's'}
+          {mappable.length} GPS pin{mappable.length === 1 ? '' : 's'}
         </span>
-        {!useGoogleMaps && (
-          <span className="map-chip" title="Set VITE_GOOGLE_MAPS_API_KEY in client/.env to enable live Google Maps tiles">
-            {mapsError ? 'Fallback map (Maps key error)' : 'Local pin view · add VITE_GOOGLE_MAPS_API_KEY for Google Maps'}
-          </span>
-        )}
+
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', pointerEvents: 'auto' }}>
+          <div className="map-layer-toggle" role="group" aria-label="Map layer">
+            <button
+              type="button"
+              className={layerMode === 'street' ? 'active' : ''}
+              onClick={() => setLayerMode('street')}
+            >
+              <Layers size={12} /> Street
+            </button>
+            <button
+              type="button"
+              className={layerMode === 'satellite' ? 'active' : ''}
+              onClick={() => setLayerMode('satellite')}
+            >
+              Satellite
+            </button>
+          </div>
+
+          {selectedItem && (
+            <a
+              href={googleMapsDirectionsUrl(selectedItem.numLat, selectedItem.numLng)}
+              target="_blank"
+              rel="noreferrer"
+              className="map-chip map-chip-link"
+              title="Open directions in Google Maps"
+            >
+              <Navigation size={12} /> Google Maps
+            </a>
+          )}
+        </div>
       </div>
 
-      <div className="map-legend">
-        {Object.entries(STATUS_LABELS).map(([key, label]) => (
-          <span key={key} className="legend-item">
-            <span className="legend-dot" style={{ background: STATUS_COLORS[key] }} />
-            {label}
-          </span>
-        ))}
-      </div>
+      {showLegend && !compact && (
+        <div className="map-legend">
+          {Object.entries(STATUS_LABELS).map(([key, label]) => (
+            <span key={key} className="legend-item">
+              <span className="legend-dot" style={{ background: STATUS_COLORS[key] }} />
+              {label}
+            </span>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

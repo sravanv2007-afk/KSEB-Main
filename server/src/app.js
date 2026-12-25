@@ -12,6 +12,7 @@ const technicianRoutes = require('./routes/technicianRoutes');
 const notificationRoutes = require('./routes/notificationRoutes');
 const reportRoutes = require('./routes/reportRoutes');
 const userRoutes = require('./routes/userRoutes');
+const sectionOfficeRoutes = require('./routes/sectionOfficeRoutes');
 
 const app = express();
 
@@ -73,6 +74,7 @@ app.use('/api/technicians', technicianRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/reports', reportRoutes);
 app.use('/api/users', userRoutes);
+app.use('/api/section-offices', sectionOfficeRoutes);
 
 app.use(notFoundHandler);
 app.use(errorHandler);

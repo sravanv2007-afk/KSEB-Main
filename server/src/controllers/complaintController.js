@@ -1,6 +1,6 @@
 const { pool } = require('../db/pool');
 const { generateComplaintCode } = require('../services/codeGenerator');
-const { notifyUser, notifyRole } = require('../services/notificationService');
+const { notifyUser, notifySectionOffice } = require('../services/notificationService');
 const {
   FAULT_TYPES,
   COMPLAINT_STATUSES,
@@ -18,6 +18,10 @@ const COMPLAINT_SELECT = `
     u_con.name AS consumer_name,
     u_con.username AS consumer_number,
     u_con.phone AS consumer_phone,
+    c.section_office_id,
+    so.code AS section_office_code,
+    so.name AS section_office_name,
+    so.phone AS section_office_phone,
     c.technician_id,
     u_tech.name AS technician_name,
     u_tech.username AS technician_username,
@@ -34,11 +38,18 @@ const COMPLAINT_SELECT = `
     c.resolved_at
   FROM complaints c
   JOIN users u_con ON u_con.id = c.consumer_id
+  JOIN section_offices so ON so.id = c.section_office_id
   LEFT JOIN users u_tech ON u_tech.id = c.technician_id
 `;
 
 function canAccessComplaint(user, complaint) {
-  if (user.role === 'section_office' || user.role === 'admin') return true;
+  if (user.role === 'admin') return true;
+  if (user.role === 'section_office') {
+    return (
+      Boolean(user.section_office_id) &&
+      Number(complaint.section_office_id) === Number(user.section_office_id)
+    );
+  }
   if (user.role === 'consumer') return complaint.consumer_id === user.id;
   if (user.role === 'technician') return complaint.technician_id === user.id;
   return false;
@@ -47,7 +58,7 @@ function canAccessComplaint(user, complaint) {
 async function createComplaint(req, res, next) {
   const connection = await pool.getConnection();
   try {
-    const { fault_type, description, area, lat, lng } = req.body || {};
+    const { fault_type, description, area, lat, lng, section_office_id } = req.body || {};
 
     if (!FAULT_TYPES.has(fault_type)) {
       return res.status(400).json({
@@ -67,18 +78,44 @@ async function createComplaint(req, res, next) {
     const parsedLng = parseOptionalCoord(lng, -180, 180, 'Longitude');
     if (parsedLng.error) return res.status(400).json({ error: parsedLng.error });
 
-    const photoPath = req.file ? `/uploads/${req.file.filename}` : null;
-
     await connection.beginTransaction();
 
+    const [[consumerRow]] = await connection.query(
+      'SELECT phone, section_office_id FROM users WHERE id = ?',
+      [req.user.id]
+    );
+
+    const requestedOfficeId =
+      section_office_id !== undefined && section_office_id !== null && section_office_id !== ''
+        ? Number(section_office_id)
+        : Number(consumerRow?.section_office_id);
+
+    if (!Number.isInteger(requestedOfficeId) || requestedOfficeId <= 0) {
+      await connection.rollback();
+      return res.status(400).json({ error: 'Please select a KSEB Section Office for this complaint.' });
+    }
+
+    const [officeRows] = await connection.query(
+      'SELECT id, name FROM section_offices WHERE id = ? LIMIT 1',
+      [requestedOfficeId]
+    );
+    if (officeRows.length === 0) {
+      await connection.rollback();
+      return res.status(400).json({ error: 'Selected KSEB Section Office does not exist.' });
+    }
+    const office = officeRows[0];
+
+    const photoPath = req.file ? `/uploads/${req.file.filename}` : null;
     const code = await generateComplaintCode(connection);
+
     const [result] = await connection.query(
       `INSERT INTO complaints
-        (code, consumer_id, fault_type, description, photo_path, lat, lng, area, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'registered')`,
+        (code, consumer_id, section_office_id, fault_type, description, photo_path, lat, lng, area, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'registered')`,
       [
         code,
         req.user.id,
+        office.id,
         fault_type,
         description.trim(),
         photoPath,
@@ -93,25 +130,25 @@ async function createComplaint(req, res, next) {
     await connection.query(
       `INSERT INTO status_history (complaint_id, status, remark, changed_by)
        VALUES (?, 'registered', ?, ?)`,
-      [complaintId, `Complaint registered by consumer (${area.trim()}).`, req.user.id]
-    );
-
-    const [[consumerRow]] = await connection.query(
-      'SELECT phone FROM users WHERE id = ?',
-      [req.user.id]
+      [
+        complaintId,
+        `Complaint registered by consumer (${area.trim()}) and routed to ${office.name}.`,
+        req.user.id,
+      ]
     );
 
     await notifyUser({
       userId: req.user.id,
       phone: consumerRow?.phone,
       complaintId,
-      message: `Your KSEB complaint ${code} (${area.trim()}) has been registered. We will assign a technician shortly.`,
+      message: `Your KSEB complaint ${code} (${area.trim()}) has been routed to ${office.name}.`,
       channels: ['in_app', 'fcm', 'sms'],
       connection,
     });
 
-    await notifyRole({
-      role: 'section_office',
+    // Notify ONLY the target Section Office staff
+    await notifySectionOffice({
+      sectionOfficeId: office.id,
       complaintId,
       message: `New complaint ${code} reported in ${area.trim()} (${fault_type.replace(/_/g, ' ')}).`,
       channels: ['in_app'],
@@ -138,13 +175,25 @@ async function listComplaints(req, res, next) {
     const conditions = [];
     const params = [];
 
-    // Strict role scoping
+    // Strict role + section office jurisdiction scoping
     if (req.user.role === 'consumer') {
       conditions.push('c.consumer_id = ?');
       params.push(req.user.id);
     } else if (req.user.role === 'technician') {
       conditions.push('c.technician_id = ?');
       params.push(req.user.id);
+    } else if (req.user.role === 'section_office') {
+      if (!req.user.section_office_id) {
+        return res.json({ complaints: [] });
+      }
+      conditions.push('c.section_office_id = ?');
+      params.push(req.user.section_office_id);
+    } else if (req.user.role === 'admin' && req.query.section_office_id) {
+      const officeId = Number(req.query.section_office_id);
+      if (Number.isInteger(officeId) && officeId > 0) {
+        conditions.push('c.section_office_id = ?');
+        params.push(officeId);
+      }
     }
 
     const { status, area, fault_type, search } = req.query;
@@ -264,13 +313,26 @@ async function assignTechnician(req, res, next) {
       return res.status(404).json({ error: 'Complaint not found.' });
     }
     const complaint = complaintRows[0];
+
+    // Strict jurisdiction check: officer can only assign complaints in THEIR section office
+    if (Number(complaint.section_office_id) !== Number(req.user.section_office_id)) {
+      await connection.rollback();
+      return res.status(403).json({
+        error: 'Forbidden: this complaint belongs to a different section office.',
+      });
+    }
+
     if (complaint.status === 'resolved') {
       await connection.rollback();
       return res.status(400).json({ error: 'Cannot reassign a resolved complaint.' });
     }
 
+    // Strict worker check: officer can only assign technicians in THEIR section office
     const [techRows] = await connection.query(
-      `SELECT id, name, phone FROM users WHERE id = ? AND role = 'technician' LIMIT 1`,
+      `SELECT id, name, phone, section_office_id
+       FROM users
+       WHERE id = ? AND role = 'technician'
+       LIMIT 1`,
       [techId]
     );
     if (techRows.length === 0) {
@@ -278,6 +340,12 @@ async function assignTechnician(req, res, next) {
       return res.status(404).json({ error: 'Selected technician was not found.' });
     }
     const technician = techRows[0];
+    if (Number(technician.section_office_id) !== Number(req.user.section_office_id)) {
+      await connection.rollback();
+      return res.status(403).json({
+        error: 'Forbidden: you can only assign technicians who belong to your section office.',
+      });
+    }
 
     const isSameTechnician = complaint.technician_id === techId;
     const nextStatus =
@@ -390,8 +458,8 @@ async function acceptJob(req, res, next) {
       connection,
     });
 
-    await notifyRole({
-      role: 'section_office',
+    await notifySectionOffice({
+      sectionOfficeId: complaint.section_office_id,
       complaintId,
       message: `${req.user.name} accepted complaint ${complaint.code} (${complaint.area}).`,
       channels: ['in_app'],
@@ -492,8 +560,8 @@ async function updateStatus(req, res, next) {
       connection,
     });
 
-    await notifyRole({
-      role: 'section_office',
+    await notifySectionOffice({
+      sectionOfficeId: complaint.section_office_id,
       complaintId,
       message: `${complaint.code} updated to "${statusLabel}" by ${req.user.name}.`,
       channels: ['in_app'],

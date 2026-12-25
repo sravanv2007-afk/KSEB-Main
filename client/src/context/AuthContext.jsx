@@ -35,8 +35,10 @@ export function AuthProvider({ children }) {
     loadSession();
   }, [loadSession]);
 
-  const login = async (username, password) => {
-    const data = await api.login({ username, password });
+  const login = async (username, password, sectionOfficeId = '') => {
+    const payload = { username, password };
+    if (sectionOfficeId) payload.section_office_id = Number(sectionOfficeId);
+    const data = await api.login(payload);
     setToken(data.token);
     setUser(data.user);
     return data.user;

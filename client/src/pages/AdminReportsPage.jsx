@@ -27,6 +27,7 @@ export default function AdminReportsPage() {
 
   // User management state
   const [users, setUsers] = useState([]);
+  const [sectionOffices, setSectionOffices] = useState([]);
   const [roleFilter, setRoleFilter] = useState('');
   const [loadingUsers, setLoadingUsers] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
@@ -63,6 +64,10 @@ export default function AdminReportsPage() {
 
   useEffect(() => {
     loadReport();
+    api
+      .listSectionOffices()
+      .then((res) => setSectionOffices(res.section_offices || []))
+      .catch(() => {});
   }, [loadReport]);
 
   useEffect(() => {
@@ -102,8 +107,35 @@ export default function AdminReportsPage() {
     ...(report?.area_wise_faults || []).map((a) => a.total)
   );
 
+  const adminNavItems = [
+    {
+      id: 'reports',
+      label: 'Reports & Analytics',
+      shortLabel: 'Reports',
+      icon: BarChart3,
+      active: activeTab === 'reports',
+      onClick: () => {
+        setActiveTab('reports');
+        setError('');
+        setSuccess('');
+      },
+    },
+    {
+      id: 'users',
+      label: 'Manage Users',
+      shortLabel: 'Users',
+      icon: UserCog,
+      active: activeTab === 'users',
+      onClick: () => {
+        setActiveTab('users');
+        setError('');
+        setSuccess('');
+      },
+    },
+  ];
+
   return (
-    <Layout>
+    <Layout navItems={adminNavItems}>
       <div className="page-header">
         <div>
           <h1 className="page-title">Admin Portal</h1>
@@ -115,35 +147,6 @@ export default function AdminReportsPage() {
         </div>
 
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.6rem', alignItems: 'center' }}>
-          <div className="toggle-group" role="tablist" aria-label="Admin sections">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'reports'}
-              className={`toggle-btn ${activeTab === 'reports' ? 'active' : ''}`}
-              onClick={() => {
-                setActiveTab('reports');
-                setError('');
-                setSuccess('');
-              }}
-            >
-              <BarChart3 size={14} /> Reports
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'users'}
-              className={`toggle-btn ${activeTab === 'users' ? 'active' : ''}`}
-              onClick={() => {
-                setActiveTab('users');
-                setError('');
-                setSuccess('');
-              }}
-            >
-              <UserCog size={14} /> Manage Users
-            </button>
-          </div>
-
           <button
             type="button"
             className="btn btn-outline btn-sm"
@@ -203,9 +206,9 @@ export default function AdminReportsPage() {
                 <tr>
                   <th>Name</th>
                   <th>Role</th>
+                  <th>Section Office</th>
                   <th>Login Username</th>
                   <th>Phone</th>
-                  <th>Created</th>
                   <th style={{ textAlign: 'right' }}>Action</th>
                 </tr>
               </thead>
@@ -245,13 +248,13 @@ export default function AdminReportsPage() {
                           {ROLE_LABELS[u.role] || u.role}
                         </span>
                       </td>
+                      <td className="muted" style={{ fontSize: '0.82rem' }}>
+                        {u.role === 'admin' ? 'All Offices' : u.section_office_name || '—'}
+                      </td>
                       <td>
                         <span className="code-pill">{u.username}</span>
                       </td>
                       <td>{u.phone}</td>
-                      <td className="muted" style={{ fontSize: '0.82rem' }}>
-                        {formatDateTime(u.created_at)}
-                      </td>
                       <td style={{ textAlign: 'right' }}>
                         <button
                           type="button"
@@ -428,6 +431,7 @@ export default function AdminReportsPage() {
                 <thead>
                   <tr>
                     <th>Technician</th>
+                    <th>Section Office</th>
                     <th>Staff ID</th>
                     <th>Phone</th>
                     <th>Assigned</th>
@@ -439,7 +443,7 @@ export default function AdminReportsPage() {
                 <tbody>
                   {report.technician_performance.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="empty-state">
+                      <td colSpan={8} className="empty-state">
                         No technicians found in database.
                       </td>
                     </tr>
@@ -447,6 +451,7 @@ export default function AdminReportsPage() {
                     report.technician_performance.map((tech) => (
                       <tr key={tech.id}>
                         <td><strong>{tech.name}</strong></td>
+                        <td className="muted" style={{ fontSize: '0.82rem' }}>{tech.section_office_name}</td>
                         <td><span className="code-pill">{tech.username}</span></td>
                         <td>{tech.phone}</td>
                         <td>{tech.assigned_count}</td>
@@ -468,6 +473,7 @@ export default function AdminReportsPage() {
       <UserEditModal
         open={modalOpen}
         user={editingUser}
+        sectionOffices={sectionOffices}
         onClose={() => setModalOpen(false)}
         onSave={handleSaveUser}
       />

@@ -96,9 +96,34 @@ async function notifyRole({ role, complaintId = null, message, channels = ['in_a
   }
 }
 
+async function notifySectionOffice({
+  sectionOfficeId,
+  complaintId = null,
+  message,
+  channels = ['in_app'],
+  connection = null,
+}) {
+  const db = connection || pool;
+  const [users] = await db.query(
+    `SELECT id, phone FROM users WHERE role = 'section_office' AND section_office_id = ?`,
+    [sectionOfficeId]
+  );
+  for (const user of users) {
+    await notifyUser({
+      userId: user.id,
+      phone: user.phone,
+      complaintId,
+      message,
+      channels,
+      connection: db,
+    });
+  }
+}
+
 module.exports = {
   notifyUser,
   notifyRole,
+  notifySectionOffice,
   sendFcmStub,
   sendSmsStub,
 };

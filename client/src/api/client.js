@@ -58,6 +58,15 @@ export const api = {
     request('/api/auth/login', { method: 'POST', body: JSON.stringify(data) }),
   me: () => request('/api/auth/me'),
 
+  // Section Offices
+  listSectionOffices: () => request('/api/section-offices'),
+  listOfficeMembers: (sectionOfficeId = '') =>
+    request(
+      `/api/section-offices/members${
+        sectionOfficeId ? `?section_office_id=${encodeURIComponent(sectionOfficeId)}` : ''
+      }`
+    ),
+
   // Complaints
   listComplaints: (params = {}) => {
     const qs = new URLSearchParams();

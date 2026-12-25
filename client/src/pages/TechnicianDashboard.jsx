@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, MapPin, Phone, RefreshCw, Wrench } from 'lucide-react';
+import { CheckCircle2, MapPin, Navigation, Phone, RefreshCw, Wrench } from 'lucide-react';
 import Layout from '../components/Layout';
 import StatusBadge from '../components/StatusBadge';
 import ComplaintTimeline from '../components/ComplaintTimeline';
+import ComplaintMap from '../components/ComplaintMap';
+import { googleMapsDirectionsUrl } from '../components/mapTiles';
 import { api, resolveAssetUrl } from '../api/client';
 import { FAULT_TYPE_LABELS, formatDateTime } from '../utils/format';
 
@@ -110,8 +112,22 @@ export default function TechnicianDashboard() {
   const activeCount = jobs.filter((j) => j.status !== 'resolved').length;
   const resolvedCount = jobs.filter((j) => j.status === 'resolved').length;
 
+  const [jobFilter, setJobFilter] = useState('all'); // 'all' | 'active' | 'resolved'
+
+  const filteredJobs = jobs.filter((j) => {
+    if (jobFilter === 'active') return j.status !== 'resolved';
+    if (jobFilter === 'resolved') return j.status === 'resolved';
+    return true;
+  });
+
+  const techNavItems = [
+    { id: 'all', label: `All Jobs (${jobs.length})`, shortLabel: 'All', icon: Wrench, active: jobFilter === 'all', onClick: () => setJobFilter('all') },
+    { id: 'active', label: `Active (${activeCount})`, shortLabel: 'Active', icon: MapPin, active: jobFilter === 'active', onClick: () => setJobFilter('active') },
+    { id: 'resolved', label: `Resolved (${resolvedCount})`, shortLabel: 'Done', icon: CheckCircle2, active: jobFilter === 'resolved', onClick: () => setJobFilter('resolved') },
+  ];
+
   return (
-    <Layout notifRefreshKey={notifKey}>
+    <Layout notifRefreshKey={notifKey} navItems={techNavItems}>
       <div className="page-header">
         <div>
           <h1 className="page-title">Field Technician Jobs</h1>
@@ -148,16 +164,16 @@ export default function TechnicianDashboard() {
           <div className="card-header">
             <h2 className="card-title">
               <Wrench size={17} />
-              Assigned Jobs ({jobs.length})
+              {jobFilter === 'all' ? 'Assigned Jobs' : jobFilter === 'active' ? 'Active Jobs' : 'Resolved Jobs'} ({filteredJobs.length})
             </h2>
           </div>
           {loading ? (
             <div className="empty-state">Loading your assigned jobs…</div>
-          ) : jobs.length === 0 ? (
-            <div className="empty-state">No jobs assigned to you right now.</div>
+          ) : filteredJobs.length === 0 ? (
+            <div className="empty-state">No {jobFilter === 'all' ? 'assigned' : jobFilter} jobs right now.</div>
           ) : (
             <div className="complaint-list" style={{ maxHeight: 560, overflowY: 'auto' }}>
-              {jobs.map((job) => (
+              {filteredJobs.map((job) => (
                 <button
                   key={job.id}
                   type="button"
@@ -210,11 +226,11 @@ export default function TechnicianDashboard() {
                       <div className="muted" style={{ fontSize: '0.78rem', display: 'flex', alignItems: 'center', gap: 4 }}>
                         <MapPin size={12} />
                         <a
-                          href={`https://www.google.com/maps?q=${detail.complaint.lat},${detail.complaint.lng}`}
+                          href={googleMapsDirectionsUrl(detail.complaint.lat, detail.complaint.lng)}
                           target="_blank"
                           rel="noreferrer"
                         >
-                          {detail.complaint.lat}, {detail.complaint.lng}
+                          {Number(detail.complaint.lat).toFixed(5)}, {Number(detail.complaint.lng).toFixed(5)} · Navigate ↗
                         </a>
                       </div>
                     )}
@@ -228,6 +244,31 @@ export default function TechnicianDashboard() {
                     <strong>{formatDateTime(detail.complaint.eta)}</strong>
                   </div>
                 </div>
+
+                {detail.complaint.lat && detail.complaint.lng && (
+                  <div className="card" style={{ borderRadius: 'var(--radius-md)', overflow: 'hidden' }}>
+                    <ComplaintMap
+                      complaints={[detail.complaint]}
+                      selectedId={detail.complaint.id}
+                      height={220}
+                      showLegend={false}
+                      compact
+                    />
+                    <div style={{ padding: '0.55rem 0.85rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'rgba(255,255,255,0.5)' }}>
+                      <span className="muted" style={{ fontSize: '0.78rem' }}>
+                        Exact fault site pin ({Number(detail.complaint.lat).toFixed(5)}, {Number(detail.complaint.lng).toFixed(5)})
+                      </span>
+                      <a
+                        href={googleMapsDirectionsUrl(detail.complaint.lat, detail.complaint.lng)}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="btn btn-primary btn-sm"
+                      >
+                        <Navigation size={13} /> Open Directions
+                      </a>
+                    </div>
+                  </div>
+                )}
 
                 <div>
                   <span className="detail-label" style={{ marginBottom: 4 }}>Reported Issue</span>

@@ -2,14 +2,23 @@ import { useEffect, useState } from 'react';
 import { Save, UserPlus, X } from 'lucide-react';
 import { ROLE_LABELS } from '../utils/format';
 
-export default function UserEditModal({ open, user, onClose, onSave }) {
+export default function UserEditModal({
+  open,
+  user,
+  sectionOffices = [],
+  scopedOffice = null,
+  defaultRole = 'technician',
+  onClose,
+  onSave,
+}) {
   const isEditing = Boolean(user);
 
   const [form, setForm] = useState({
     name: '',
     username: '',
     phone: '',
-    role: 'technician',
+    role: defaultRole,
+    section_office_id: '',
     password: '',
   });
   const [saving, setSaving] = useState(false);
@@ -23,7 +32,12 @@ export default function UserEditModal({ open, user, onClose, onSave }) {
         name: user.name || '',
         username: user.username || '',
         phone: user.phone || '',
-        role: user.role || 'technician',
+        role: user.role || defaultRole,
+        section_office_id: scopedOffice
+          ? String(scopedOffice.id)
+          : user.section_office_id
+            ? String(user.section_office_id)
+            : '',
         password: '',
       });
     } else {
@@ -31,17 +45,24 @@ export default function UserEditModal({ open, user, onClose, onSave }) {
         name: '',
         username: '',
         phone: '',
-        role: 'technician',
+        role: defaultRole,
+        section_office_id: scopedOffice
+          ? String(scopedOffice.id)
+          : sectionOffices[0]
+            ? String(sectionOffices[0].id)
+            : '',
         password: '',
       });
     }
-  }, [open, user]);
+  }, [open, user, sectionOffices, scopedOffice, defaultRole]);
 
   if (!open) return null;
 
   const handleChange = (field) => (e) => {
     setForm((prev) => ({ ...prev, [field]: e.target.value }));
   };
+
+  const needsOffice = form.role !== 'admin';
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -53,6 +74,9 @@ export default function UserEditModal({ open, user, onClose, onSave }) {
         username: form.username.trim(),
         phone: form.phone.trim(),
       };
+      if (needsOffice && form.section_office_id) {
+        payload.section_office_id = Number(form.section_office_id);
+      }
       if (!isEditing) {
         payload.role = form.role;
         payload.password = form.password;
@@ -151,9 +175,13 @@ export default function UserEditModal({ open, user, onClose, onSave }) {
                 <label htmlFor="um-role">Role</label>
                 <select id="um-role" value={form.role} onChange={handleChange('role')}>
                   <option value="technician">Technician</option>
-                  <option value="section_office">Section Office</option>
-                  <option value="admin">Admin</option>
                   <option value="consumer">Consumer</option>
+                  {!scopedOffice && (
+                    <>
+                      <option value="section_office">Section Office</option>
+                      <option value="admin">Admin</option>
+                    </>
+                  )}
                 </select>
               </div>
             ) : (
@@ -163,9 +191,51 @@ export default function UserEditModal({ open, user, onClose, onSave }) {
                   type="text"
                   value={ROLE_LABELS[user.role] || user.role}
                   disabled
-                  style={{ background: 'var(--surface-alt)', color: 'var(--text-muted)' }}
+                  style={{ background: 'rgba(255,255,255,0.45)', color: 'var(--text-muted)' }}
                 />
               </div>
+            )}
+
+            {needsOffice && (
+              scopedOffice ? (
+                <div className="field">
+                  <label>Section Office</label>
+                  <input
+                    type="text"
+                    value={scopedOffice.name}
+                    disabled
+                    style={{ background: 'rgba(255,255,255,0.45)', color: 'var(--text-muted)' }}
+                  />
+                </div>
+              ) : (
+              <div className="field">
+                <label htmlFor="um-office">Section Office</label>
+                <select
+                  id="um-office"
+                  value={form.section_office_id}
+                  onChange={handleChange('section_office_id')}
+                  required
+                >
+                  <option value="">Select Section Office…</option>
+                  {Array.from(
+                    sectionOffices.reduce((map, o) => {
+                      const d = o.district || 'Other';
+                      if (!map.has(d)) map.set(d, []);
+                      map.get(d).push(o);
+                      return map;
+                    }, new Map()).entries()
+                  ).map(([district, items]) => (
+                    <optgroup key={district} label={district}>
+                      {items.map((o) => (
+                        <option key={o.id} value={o.id}>
+                          {o.name} ({o.areas})
+                        </option>
+                      ))}
+                    </optgroup>
+                  ))}
+                </select>
+              </div>
+              )
             )}
 
             <div className="field">

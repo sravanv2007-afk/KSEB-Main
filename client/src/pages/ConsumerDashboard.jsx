@@ -1,12 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { LocateFixed, Phone, PlusCircle, RefreshCw, UserCheck, Clock, Bell } from 'lucide-react';
+import { AlertTriangle, Building2, ChevronDown, Phone, PhoneCall, PlusCircle, RefreshCw, UserCheck, Clock, Bell } from 'lucide-react';
 import Layout from '../components/Layout';
 import StatusBadge from '../components/StatusBadge';
 import ComplaintTimeline from '../components/ComplaintTimeline';
+import LocationPickerMap from '../components/LocationPickerMap';
+import SectionOfficePickerModal from '../components/SectionOfficePickerModal';
+import { useAuth } from '../context/AuthContext';
 import { api, resolveAssetUrl } from '../api/client';
 import { FAULT_TYPE_LABELS, formatDateTime } from '../utils/format';
 
 export default function ConsumerDashboard() {
+  const { user } = useAuth();
+  const [offices, setOffices] = useState([]);
   const [complaints, setComplaints] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
   const [detail, setDetail] = useState(null);
@@ -15,13 +20,17 @@ export default function ConsumerDashboard() {
   const [notifKey, setNotifKey] = useState(0);
 
   // Form state
+  const [sectionOfficeId, setSectionOfficeId] = useState(
+    user?.section_office_id ? String(user.section_office_id) : ''
+  );
+  const [officePickerOpen, setOfficePickerOpen] = useState(false);
   const [faultType, setFaultType] = useState('no_power');
   const [area, setArea] = useState('');
+  const [address, setAddress] = useState('');
   const [description, setDescription] = useState('');
   const [lat, setLat] = useState('');
   const [lng, setLng] = useState('');
   const [photo, setPhoto] = useState(null);
-  const [locating, setLocating] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [formMsg, setFormMsg] = useState({ type: '', text: '' });
   const fileInputRef = useRef(null);
@@ -61,6 +70,18 @@ export default function ConsumerDashboard() {
   }, []);
 
   useEffect(() => {
+    api
+      .listSectionOffices()
+      .then((res) => {
+        const list = res.section_offices || [];
+        setOffices(list);
+        if (!sectionOfficeId && user?.section_office_id) {
+          setSectionOfficeId(String(user.section_office_id));
+        } else if (!sectionOfficeId && list.length > 0) {
+          setSectionOfficeId(String(list[0].id));
+        }
+      })
+      .catch(() => {});
     loadComplaints();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -69,29 +90,14 @@ export default function ConsumerDashboard() {
     loadDetail(selectedId);
   }, [selectedId, loadDetail]);
 
-  const handleUseLocation = () => {
-    if (!navigator.geolocation) {
-      setFormMsg({ type: 'error', text: 'Geolocation is not supported by your browser.' });
-      return;
-    }
-    setLocating(true);
-    setFormMsg({ type: '', text: '' });
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setLat(pos.coords.latitude.toFixed(6));
-        setLng(pos.coords.longitude.toFixed(6));
-        setLocating(false);
-        setFormMsg({ type: 'success', text: 'GPS coordinates captured from your device.' });
-      },
-      (err) => {
-        setLocating(false);
-        setFormMsg({
-          type: 'error',
-          text: `Could not get location (${err.message}). You can enter lat/lng manually.`,
-        });
-      },
-      { enableHighAccuracy: true, timeout: 10000 }
-    );
+  const handleCoordsChange = (nextLat, nextLng) => {
+    setLat(nextLat);
+    setLng(nextLng);
+  };
+
+  const handleLocationResolved = ({ area: resolvedArea, address: resolvedAddress }) => {
+    if (resolvedArea) setArea(resolvedArea);
+    if (resolvedAddress) setAddress(resolvedAddress);
   };
 
   const handleSubmit = async (e) => {
@@ -101,9 +107,13 @@ export default function ConsumerDashboard() {
 
     try {
       const formData = new FormData();
+      const fullDescription = address.trim()
+        ? `${description.trim()}\nAddress: ${address.trim()}`
+        : description.trim();
       formData.append('fault_type', faultType);
       formData.append('area', area.trim());
-      formData.append('description', description.trim());
+      formData.append('description', fullDescription);
+      if (sectionOfficeId) formData.append('section_office_id', sectionOfficeId);
       if (lat !== '') formData.append('lat', lat);
       if (lng !== '') formData.append('lng', lng);
       if (photo) formData.append('photo', photo);
@@ -114,6 +124,7 @@ export default function ConsumerDashboard() {
         text: `Complaint registered! Tracking code: ${res.complaint.code}`,
       });
       setArea('');
+      setAddress('');
       setDescription('');
       setLat('');
       setLng('');
@@ -130,12 +141,32 @@ export default function ConsumerDashboard() {
     }
   };
 
+  const [activeAnchor, setActiveAnchor] = useState('register');
+
+  const scrollToSection = (id) => {
+    setActiveAnchor(id);
+    const el = document.getElementById(`consumer-${id}`);
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const consumerNavItems = [
+    { id: 'register', label: 'Register Fault', shortLabel: 'Register', icon: PlusCircle, active: activeAnchor === 'register', onClick: () => scrollToSection('register') },
+    { id: 'list', label: 'My Complaints', shortLabel: 'Complaints', icon: Clock, active: activeAnchor === 'list', onClick: () => scrollToSection('list') },
+    { id: 'tracker', label: 'Live Tracker', shortLabel: 'Tracker', icon: UserCheck, active: activeAnchor === 'tracker', onClick: () => scrollToSection('tracker') },
+  ];
+
+  const selectedOffice = offices.find((o) => String(o.id) === String(sectionOfficeId)) || null;
+
   return (
-    <Layout notifRefreshKey={notifKey}>
+    <Layout notifRefreshKey={notifKey} navItems={consumerNavItems}>
       <div className="page-header">
         <div>
           <h1 className="page-title">Consumer Complaint Portal</h1>
-          <p className="page-subtitle">Register electricity faults and track live repair progress.</p>
+          <p className="page-subtitle">
+            {user?.section_office_name
+              ? `Active office: ${user.section_office_name} · ${user.section_office_areas || ''}`
+              : 'Register electricity faults and track live repair progress.'}
+          </p>
         </div>
         <button
           type="button"
@@ -151,9 +182,21 @@ export default function ConsumerDashboard() {
         </button>
       </div>
 
+      <div className="safety-banner" role="note">
+        <div className="safety-banner-left">
+          <AlertTriangle size={17} style={{ flexShrink: 0 }} />
+          <span>
+            <strong>Electrical Emergency?</strong> Never touch fallen power lines or sparking transformers — report immediately to KSEB 24×7 Toll-Free.
+          </span>
+        </div>
+        <a href="tel:1912" className="safety-call-btn">
+          <PhoneCall size={13} /> Call 1912
+        </a>
+      </div>
+
       <div className="consumer-grid">
         {/* Left: Registration Form */}
-        <section className="card">
+        <section id="consumer-register" className="card" style={{ scrollMarginTop: '110px' }}>
           <div className="card-header">
             <h2 className="card-title">
               <PlusCircle size={18} />
@@ -173,6 +216,30 @@ export default function ConsumerDashboard() {
 
             <form className="form-stack" onSubmit={handleSubmit}>
               <div className="field">
+                <label>District &amp; Section Office (Complaint Recipient)</label>
+                <button
+                  type="button"
+                  className="office-trigger-btn"
+                  onClick={() => setOfficePickerOpen(true)}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem', minWidth: 0 }}>
+                    <Building2 size={16} style={{ color: 'var(--kseb-navy)', flexShrink: 0 }} />
+                    {selectedOffice ? (
+                      <span style={{ textAlign: 'left', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        <strong style={{ display: 'block', lineHeight: 1.2 }}>{selectedOffice.name}</strong>
+                        <span className="muted" style={{ fontSize: '0.75rem' }}>
+                          {selectedOffice.district} · {selectedOffice.areas}
+                        </span>
+                      </span>
+                    ) : (
+                      <span className="muted">Browse Districts &amp; Section Offices…</span>
+                    )}
+                  </span>
+                  <ChevronDown size={16} style={{ flexShrink: 0, opacity: 0.7 }} />
+                </button>
+              </div>
+
+              <div className="field">
                 <label htmlFor="fault-type">Fault Type</label>
                 <select
                   id="fault-type"
@@ -188,14 +255,36 @@ export default function ConsumerDashboard() {
               </div>
 
               <div className="field">
+                <label>Exact Fault Location (Click Map to Auto-Fill Area &amp; Address)</label>
+                <LocationPickerMap
+                  lat={lat}
+                  lng={lng}
+                  address={address}
+                  onChange={handleCoordsChange}
+                  onLocationResolved={handleLocationResolved}
+                />
+              </div>
+
+              <div className="field">
                 <label htmlFor="fault-area">Area / Locality</label>
                 <input
                   id="fault-area"
                   type="text"
-                  placeholder="e.g. Edappally, Kakkanad, Palarivattom"
+                  placeholder="Auto-filled from map click or type e.g. Edappally"
                   value={area}
                   onChange={(e) => setArea(e.target.value)}
                   required
+                />
+              </div>
+
+              <div className="field">
+                <label htmlFor="fault-address">Full Address / Landmark</label>
+                <textarea
+                  id="fault-address"
+                  style={{ minHeight: '58px' }}
+                  placeholder="Auto-filled when you click/drag the map pin (or add house no., pole no., landmark)"
+                  value={address}
+                  onChange={(e) => setAddress(e.target.value)}
                 />
               </div>
 
@@ -208,39 +297,6 @@ export default function ConsumerDashboard() {
                   onChange={(e) => setDescription(e.target.value)}
                   required
                 />
-              </div>
-
-              <div className="field">
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.3rem' }}>
-                  <label style={{ margin: 0 }}>Fault Location (GPS)</label>
-                  <button
-                    type="button"
-                    className="btn btn-outline btn-sm"
-                    onClick={handleUseLocation}
-                    disabled={locating}
-                  >
-                    <LocateFixed size={14} />
-                    {locating ? 'Locating…' : 'Use my location'}
-                  </button>
-                </div>
-                <div className="form-row-2">
-                  <input
-                    type="number"
-                    step="any"
-                    placeholder="Latitude (e.g. 10.0261)"
-                    value={lat}
-                    onChange={(e) => setLat(e.target.value)}
-                    aria-label="Latitude"
-                  />
-                  <input
-                    type="number"
-                    step="any"
-                    placeholder="Longitude (e.g. 76.3125)"
-                    value={lng}
-                    onChange={(e) => setLng(e.target.value)}
-                    aria-label="Longitude"
-                  />
-                </div>
               </div>
 
               <div className="field">
@@ -264,7 +320,7 @@ export default function ConsumerDashboard() {
 
         {/* Right: My Complaints + Live Tracker */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-          <section className="card">
+          <section id="consumer-list" className="card" style={{ scrollMarginTop: '110px' }}>
             <div className="card-header">
               <h2 className="card-title">My Complaints ({complaints.length})</h2>
             </div>
@@ -292,6 +348,7 @@ export default function ConsumerDashboard() {
                     </strong>
                     <div className="complaint-item-meta">
                       <span>Filed: {formatDateTime(item.created_at)}</span>
+                      {item.section_office_name && <span>Office: {item.section_office_name}</span>}
                       {item.technician_name && <span>Tech: {item.technician_name}</span>}
                     </div>
                   </button>
@@ -300,7 +357,7 @@ export default function ConsumerDashboard() {
             )}
           </section>
 
-          <section className="card">
+          <section id="consumer-tracker" className="card" style={{ scrollMarginTop: '110px' }}>
             <div className="card-header">
               <h2 className="card-title">Live Status Tracker</h2>
               {detail?.complaint && <StatusBadge status={detail.complaint.status} />}
@@ -392,6 +449,14 @@ export default function ConsumerDashboard() {
           </section>
         </div>
       </div>
+
+      <SectionOfficePickerModal
+        open={officePickerOpen}
+        offices={offices}
+        selectedId={sectionOfficeId}
+        onSelect={(office) => setSectionOfficeId(String(office.id))}
+        onClose={() => setOfficePickerOpen(false)}
+      />
     </Layout>
   );
 }

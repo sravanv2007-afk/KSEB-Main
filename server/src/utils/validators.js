@@ -42,6 +42,11 @@ function parseOptionalEta(val) {
   if (Number.isNaN(date.getTime())) {
     return { error: 'ETA must be a valid date/time.' };
   }
+  const todayStart = new Date();
+  todayStart.setHours(0, 0, 0, 0);
+  if (date < todayStart) {
+    return { error: 'ETA must be today or a future date.' };
+  }
   // Format as MySQL DATETIME 'YYYY-MM-DD HH:MM:SS' in UTC
   const mysqlDateTime = date.toISOString().slice(0, 19).replace('T', ' ');
   return { value: mysqlDateTime, iso: date.toISOString() };

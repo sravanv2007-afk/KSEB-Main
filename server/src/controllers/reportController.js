@@ -47,6 +47,7 @@ async function getAdminSummaryReport(_req, res, next) {
          u.username,
          u.name,
          u.phone,
+         so.name AS section_office_name,
          COUNT(c.id) AS assigned_count,
          SUM(CASE WHEN c.status IN ('assigned', 'on_the_way', 'work_in_progress') THEN 1 ELSE 0 END) AS open_count,
          SUM(CASE WHEN c.status = 'resolved' THEN 1 ELSE 0 END) AS resolved_count,
@@ -58,9 +59,10 @@ async function getAdminSummaryReport(_req, res, next) {
            END
          ) AS avg_turnaround_hours
        FROM users u
+       LEFT JOIN section_offices so ON so.id = u.section_office_id
        LEFT JOIN complaints c ON c.technician_id = u.id
        WHERE u.role = 'technician'
-       GROUP BY u.id, u.username, u.name, u.phone
+       GROUP BY u.id, u.username, u.name, u.phone, so.name
        ORDER BY resolved_count DESC, assigned_count DESC, u.name ASC`
     );
 
@@ -93,6 +95,7 @@ async function getAdminSummaryReport(_req, res, next) {
         username: t.username,
         name: t.name,
         phone: t.phone,
+        section_office_name: t.section_office_name || '—',
         assigned_count: Number(t.assigned_count) || 0,
         open_count: Number(t.open_count) || 0,
         resolved_count: Number(t.resolved_count) || 0,

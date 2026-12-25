@@ -19,6 +19,7 @@ function authenticate(req, res, next) {
       username: payload.username,
       name: payload.name,
       role: payload.role,
+      section_office_id: payload.section_office_id ? Number(payload.section_office_id) : null,
     };
     return next();
   } catch (err) {
